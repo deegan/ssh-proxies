@@ -90,6 +90,7 @@ class ProxyApp(App):
         table.add_columns(*COLUMNS)
         self._populate_table()
         self.title = self._summary()
+        self.set_interval(1.0, self._refresh_all)
 
     def _summary(self) -> str:
         up = sum(1 for t in self.tunnels if t.state == TunnelState.UP)
@@ -103,9 +104,8 @@ class ProxyApp(App):
             table.add_row(*_row_for(tunnel, selected=(i == self._selected_idx)))
 
     async def _refresh_all(self) -> None:
-        loop = asyncio.get_event_loop()
         await asyncio.gather(
-            *[loop.run_in_executor(None, t.refresh) for t in self.tunnels]
+            *[asyncio.to_thread(t.refresh) for t in self.tunnels]
         )
         self._populate_table()
         self.title = self._summary()
