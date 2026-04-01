@@ -1,0 +1,8 @@
+# ~/.config/ssh-proxies/config.toml
+#
+# List the SOCKS5 ports you want managed as background proxies.
+# Each port must have a matching Host entry with DynamicForward in ~/.ssh/config.
+# Hosts sharing the same DynamicForward port form a redundancy group —
+# if the active host goes down, the next one in the group is tried automatically.
+
+ports = [10000, 10001, 10009, 10010]
