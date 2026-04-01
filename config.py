@@ -84,4 +84,34 @@ def load_config(
     ssh_config_path: Path | None = None,
     toml_path: Path | None = None,
 ) -> list[TunnelGroupConfig]:
-    raise NotImplementedError
+    import tomllib
+
+    if ssh_config_path is None:
+        ssh_config_path = Path.home() / ".ssh" / "config"
+    if toml_path is None:
+        toml_path = Path.home() / ".config" / "ssh-proxies" / "config.toml"
+
+    if not toml_path.exists():
+        print(
+            f"Error: config file not found: {toml_path}\n"
+            f"Create it using config.toml.example as a template.",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+
+    with toml_path.open("rb") as f:
+        data = tomllib.load(f)
+    allowed_ports: list[int] = data.get("ports", [])
+
+    all_groups = {g.port: g for g in parse_ssh_config(ssh_config_path)}
+
+    result: list[TunnelGroupConfig] = []
+    for port in allowed_ports:
+        if port not in all_groups:
+            print(
+                f"Warning: port {port} listed in config but not found in ~/.ssh/config — skipping",
+                file=sys.stderr,
+            )
+            continue
+        result.append(all_groups[port])
+    return result

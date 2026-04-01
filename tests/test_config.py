@@ -124,3 +124,58 @@ def test_include_directive_resolved(tmp_path):
 def test_empty_config(tmp_path):
     cfg = write_config(tmp_path, "")
     assert parse_ssh_config(cfg) == []
+
+
+# --- TOML config loader tests ---
+
+from config import load_config
+
+
+def write_toml(tmp_path: Path, ports: list[int]) -> Path:
+    p = tmp_path / "config.toml"
+    p.write_text(f"ports = {ports}\n")
+    return p
+
+
+def test_load_config_filters_to_toml_ports(tmp_path):
+    ssh_cfg = write_config(tmp_path, """
+        Host host-a
+            DynamicForward 10001
+        Host host-b
+            DynamicForward 10002
+        Host host-c
+            DynamicForward 10003
+    """)
+    toml = write_toml(tmp_path, [10001, 10003])
+    result = load_config(ssh_config_path=ssh_cfg, toml_path=toml)
+    assert [g.port for g in result] == [10001, 10003]
+
+
+def test_load_config_port_in_toml_not_in_ssh_config_is_skipped(tmp_path, capsys):
+    ssh_cfg = write_config(tmp_path, """
+        Host host-a
+            DynamicForward 10001
+    """)
+    toml = write_toml(tmp_path, [10001, 9999])
+    result = load_config(ssh_config_path=ssh_cfg, toml_path=toml)
+    assert [g.port for g in result] == [10001]
+    captured = capsys.readouterr()
+    assert "9999" in captured.err
+
+
+def test_load_config_missing_toml_raises_system_exit(tmp_path):
+    ssh_cfg = write_config(tmp_path, "")
+    with pytest.raises(SystemExit):
+        load_config(ssh_config_path=ssh_cfg, toml_path=tmp_path / "missing.toml")
+
+
+def test_load_config_preserves_host_order(tmp_path):
+    ssh_cfg = write_config(tmp_path, """
+        Host first-host
+            DynamicForward 10000
+        Host second-host
+            DynamicForward 10000
+    """)
+    toml = write_toml(tmp_path, [10000])
+    result = load_config(ssh_config_path=ssh_cfg, toml_path=toml)
+    assert result[0].hosts == ["first-host", "second-host"]
