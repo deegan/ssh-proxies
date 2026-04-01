@@ -194,6 +194,13 @@ class TunnelGroup:
             return None
 
 
+_NETTOP_UNITS = {"B": 1, "KiB": 1024, "MiB": 1024**2, "GiB": 1024**3}
+
+
+def _nettop_to_bytes(value: str, unit: str) -> int:
+    return int(float(value) * _NETTOP_UNITS.get(unit, 1))
+
+
 class BandwidthSampler:
     def __init__(self) -> None:
         self._last_bytes: int | None = None
@@ -234,11 +241,13 @@ class BandwidthSampler:
                 capture_output=True, text=True, timeout=3,
             )
             for line in result.stdout.splitlines():
-                # Lines look like: "ssh.12345       1024    2048"
+                # Lines look like: "ssh.12345    43 KiB    18 KiB"
                 if f".{pid}" in line:
                     parts = line.split()
-                    if len(parts) >= 3:
-                        return int(parts[1]) + int(parts[2])
+                    # parts: [name.pid, value_in, unit_in, value_out, unit_out]
+                    if len(parts) >= 5:
+                        return _nettop_to_bytes(parts[1], parts[2]) + \
+                               _nettop_to_bytes(parts[3], parts[4])
         except (subprocess.TimeoutExpired, FileNotFoundError, ValueError, IndexError):
             pass
         return None
