@@ -180,7 +180,7 @@ def test_refresh_exhausted_after_all_hosts_tried():
     assert g.state == TunnelState.DOWN
 
 
-def test_refresh_exhausted_flag_reset_on_manual_start(tmp_path):
+def test_refresh_exhausted_flag_reset_on_manual_start(tmp_path):  # noqa: F811
     g = make_group(["host-a", "host-b"], port=10001)
     g._exhausted = True
     with patch("tunnel.PIDDIR", tmp_path), \
@@ -191,3 +191,66 @@ def test_refresh_exhausted_flag_reset_on_manual_start(tmp_path):
         mock_popen.return_value = mock_proc
         g.start()
     assert g._exhausted is False
+
+
+# --- Bandwidth sampler tests ---
+
+from tunnel import BandwidthSampler
+
+
+def test_sampler_returns_zero_kbps_on_first_call():
+    sampler = BandwidthSampler()
+    with patch.object(sampler, "_read_nettop", return_value=1024):
+        kbps, total = sampler.sample(1234)
+    assert kbps == 0.0
+    assert total == 0
+
+
+def test_sampler_calculates_kbps_on_second_call():
+    sampler = BandwidthSampler()
+    with patch.object(sampler, "_read_nettop", return_value=0):
+        sampler.sample(1234)  # baseline
+
+    first_time = sampler._last_time
+    with patch.object(sampler, "_read_nettop", return_value=2048), \
+         patch("tunnel.time.monotonic", return_value=first_time + 1.0):
+        kbps, total = sampler.sample(1234)
+
+    assert kbps == pytest.approx(2.0, rel=0.01)
+    assert total == 2048
+
+
+def test_sampler_accumulates_total_across_calls():
+    sampler = BandwidthSampler()
+    with patch.object(sampler, "_read_nettop", return_value=0):
+        sampler.sample(1234)
+    t1 = sampler._last_time
+    with patch.object(sampler, "_read_nettop", return_value=1024), \
+         patch("tunnel.time.monotonic", return_value=t1 + 1.0):
+        sampler.sample(1234)
+    t2 = sampler._last_time
+    with patch.object(sampler, "_read_nettop", return_value=2048), \
+         patch("tunnel.time.monotonic", return_value=t2 + 1.0):
+        _, total = sampler.sample(1234)
+    assert total == 2048
+
+
+def test_sampler_returns_zero_when_nettop_unavailable():
+    sampler = BandwidthSampler()
+    with patch.object(sampler, "_read_nettop", return_value=None):
+        kbps, total = sampler.sample(1234)
+    assert kbps == 0.0
+    assert total == 0
+
+
+def test_sampler_reset_clears_state():
+    sampler = BandwidthSampler()
+    with patch.object(sampler, "_read_nettop", return_value=0):
+        sampler.sample(1234)
+    t1 = sampler._last_time
+    with patch.object(sampler, "_read_nettop", return_value=4096), \
+         patch("tunnel.time.monotonic", return_value=t1 + 1.0):
+        sampler.sample(1234)
+    sampler.reset()
+    assert sampler._last_bytes is None
+    assert sampler._total_bytes == 0

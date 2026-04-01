@@ -201,7 +201,25 @@ class BandwidthSampler:
         self._total_bytes: int = 0
 
     def sample(self, ssh_pid: int) -> tuple[float, int]:
-        raise NotImplementedError
+        """Returns (kbps, total_bytes). Returns (0.0, total_bytes) if nettop unavailable."""
+        bytes_now = self._read_nettop(ssh_pid)
+        if bytes_now is None:
+            return (0.0, self._total_bytes)
+
+        if self._last_bytes is None:
+            # First sample — establish baseline, no delta yet
+            self._last_bytes = bytes_now
+            self._last_time = time.monotonic()
+            return (0.0, self._total_bytes)
+
+        now = time.monotonic()
+        delta_bytes = max(0, bytes_now - self._last_bytes)
+        delta_time = now - self._last_time
+        kbps = (delta_bytes / 1024) / delta_time if delta_time > 0 else 0.0
+        self._total_bytes += delta_bytes
+        self._last_bytes = bytes_now
+        self._last_time = now
+        return (kbps, self._total_bytes)
 
     def reset(self) -> None:
         self._last_bytes = None
@@ -209,4 +227,18 @@ class BandwidthSampler:
         self._total_bytes = 0
 
     def _read_nettop(self, pid: int) -> int | None:
-        raise NotImplementedError
+        """Read combined bytes_in + bytes_out for pid via nettop. Returns None on failure."""
+        try:
+            result = subprocess.run(
+                ["nettop", "-P", "-l", "1", "-J", "bytes_in,bytes_out", "-n"],
+                capture_output=True, text=True, timeout=3,
+            )
+            for line in result.stdout.splitlines():
+                # Lines look like: "ssh.12345       1024    2048"
+                if f".{pid}" in line:
+                    parts = line.split()
+                    if len(parts) >= 3:
+                        return int(parts[1]) + int(parts[2])
+        except (subprocess.TimeoutExpired, FileNotFoundError, ValueError, IndexError):
+            pass
+        return None
