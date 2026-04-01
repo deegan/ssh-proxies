@@ -56,3 +56,83 @@ def test_total_bytes_is_none_when_zero():
 def test_exhausted_flag_starts_false():
     g = make_group(["host-a", "host-b"])
     assert g._exhausted is False
+
+
+# --- Process management tests ---
+
+import signal
+from unittest.mock import patch, MagicMock
+
+
+def test_start_launches_autossh(tmp_path):
+    g = make_group(["host-a"])
+    with patch("tunnel.PIDDIR", tmp_path), \
+         patch("tunnel.subprocess.Popen") as mock_popen, \
+         patch("tunnel.TunnelGroup._kill_port_holder"):
+        mock_proc = MagicMock()
+        mock_proc.pid = 1234
+        mock_popen.return_value = mock_proc
+        g.start()
+    mock_popen.assert_called_once()
+    args = mock_popen.call_args[0][0]
+    assert args[0] == "autossh"
+    assert "host-a" in args
+    assert g.pid == 1234
+    assert g.state == TunnelState.STARTING
+
+
+def test_start_writes_pidfile(tmp_path):
+    g = make_group(["host-a"], port=10001)
+    with patch("tunnel.PIDDIR", tmp_path), \
+         patch("tunnel.subprocess.Popen") as mock_popen, \
+         patch("tunnel.TunnelGroup._kill_port_holder"):
+        mock_proc = MagicMock()
+        mock_proc.pid = 9999
+        mock_popen.return_value = mock_proc
+        g.start()
+    pidfile = tmp_path / "10001.pid"
+    assert pidfile.read_text().strip() == "9999"
+
+
+def test_start_cleans_stale_pidfile(tmp_path):
+    pidfile = tmp_path / "10001.pid"
+    pidfile.write_text("99999")  # PID that doesn't exist
+    g = make_group(["host-a"], port=10001)
+    with patch("tunnel.PIDDIR", tmp_path), \
+         patch("tunnel.subprocess.Popen") as mock_popen, \
+         patch("tunnel.TunnelGroup._kill_port_holder"):
+        mock_proc = MagicMock()
+        mock_proc.pid = 1234
+        mock_popen.return_value = mock_proc
+        g.start()
+    assert g.pid == 1234
+
+
+def test_stop_kills_pid_and_removes_pidfile(tmp_path):
+    pidfile = tmp_path / "10001.pid"
+    pidfile.write_text("1234")
+    g = make_group(["host-a"], port=10001)
+    g.pid = 1234
+    g.state = TunnelState.UP
+    with patch("tunnel.PIDDIR", tmp_path), \
+         patch("tunnel.os.kill") as mock_kill, \
+         patch("tunnel.TunnelGroup._kill_port_holder"):
+        g.stop()
+    mock_kill.assert_called_once_with(1234, signal.SIGTERM)
+    assert not pidfile.exists()
+    assert g.state == TunnelState.DOWN
+    assert g.pid is None
+
+
+def test_is_port_bound_returns_true_when_pid_found():
+    g = make_group(["host-a"], port=10001)
+    with patch("tunnel.subprocess.run") as mock_run:
+        mock_run.return_value = MagicMock(stdout="4567\n", returncode=0)
+        assert g._is_port_bound() is True
+
+
+def test_is_port_bound_returns_false_when_no_output():
+    g = make_group(["host-a"], port=10001)
+    with patch("tunnel.subprocess.run") as mock_run:
+        mock_run.return_value = MagicMock(stdout="", returncode=1)
+        assert g._is_port_bound() is False
