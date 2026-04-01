@@ -136,3 +136,58 @@ def test_is_port_bound_returns_false_when_no_output():
     with patch("tunnel.subprocess.run") as mock_run:
         mock_run.return_value = MagicMock(stdout="", returncode=1)
         assert g._is_port_bound() is False
+
+
+# --- Host rotation & refresh tests ---
+
+def test_refresh_marks_up_when_port_bound():
+    g = make_group(["host-a"])
+    g.state = TunnelState.STARTING
+    g.pid = 1234
+    with patch.object(g, "_is_port_bound", return_value=True), \
+         patch.object(g, "_get_ssh_child_pid", return_value=5678), \
+         patch.object(g._sampler, "sample", return_value=(50.0, 1024)):
+        g.refresh()
+    assert g.state == TunnelState.UP
+    assert g._kbps == 50.0
+
+
+def test_refresh_when_down_triggers_rotate_and_restart():
+    g = make_group(["host-a", "host-b"])
+    g.state = TunnelState.UP
+    g.pid = 1234
+    with patch.object(g, "_is_port_bound", return_value=False), \
+         patch.object(g, "start") as mock_start, \
+         patch("tunnel.os.kill", side_effect=ProcessLookupError):
+        g.refresh()
+    assert g.current_host == "host-b"
+    mock_start.assert_called_once()
+
+
+def test_refresh_exhausted_after_all_hosts_tried():
+    g = make_group(["host-a", "host-b"])
+    g.state = TunnelState.UP
+    g.pid = 1234
+    g._hosts_tried = 2  # already tried all hosts
+
+    with patch.object(g, "_is_port_bound", return_value=False), \
+         patch("tunnel.os.kill", side_effect=ProcessLookupError), \
+         patch.object(g, "start") as mock_start:
+        g.refresh()
+
+    assert g._exhausted is True
+    mock_start.assert_not_called()
+    assert g.state == TunnelState.DOWN
+
+
+def test_refresh_exhausted_flag_reset_on_manual_start(tmp_path):
+    g = make_group(["host-a", "host-b"], port=10001)
+    g._exhausted = True
+    with patch("tunnel.PIDDIR", tmp_path), \
+         patch("tunnel.subprocess.Popen") as mock_popen, \
+         patch("tunnel.TunnelGroup._kill_port_holder"):
+        mock_proc = MagicMock()
+        mock_proc.pid = 1234
+        mock_popen.return_value = mock_proc
+        g.start()
+    assert g._exhausted is False

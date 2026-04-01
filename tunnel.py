@@ -108,7 +108,44 @@ class TunnelGroup:
         self._sampler.reset()
 
     def refresh(self) -> None:
-        raise NotImplementedError
+        port_up = self._is_port_bound()
+
+        if port_up:
+            self.state = TunnelState.UP
+            ssh_pid = self._get_ssh_child_pid()
+            if ssh_pid is not None:
+                kbps, total = self._sampler.sample(ssh_pid)
+                self._kbps = kbps
+                self._total_bytes = total
+            return
+
+        # Port is not bound — check if autossh process is still alive
+        pid_alive = False
+        if self.pid is not None:
+            try:
+                os.kill(self.pid, 0)
+                pid_alive = True
+            except ProcessLookupError:
+                pass
+
+        if self.state == TunnelState.STARTING and pid_alive:
+            # Still starting up — give it time
+            return
+
+        # Tunnel has gone down
+        self._kbps = 0.0
+        if self._exhausted:
+            self.state = TunnelState.DOWN
+            return
+
+        if self._hosts_tried >= len(self.hosts):
+            self._exhausted = True
+            self.state = TunnelState.DOWN
+            return
+
+        self._hosts_tried += 1
+        self.rotate_host()
+        self.start()
 
     def _is_port_bound(self) -> bool:
         result = subprocess.run(
