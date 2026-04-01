@@ -1,13 +1,144 @@
 from __future__ import annotations
-from textual.app import App, ComposeResult
+import asyncio
 
-from tunnel import TunnelGroup
+from textual.app import App, ComposeResult
+from textual.binding import Binding
+from textual.widgets import DataTable, Footer, Header
+
+from tunnel import TunnelGroup, TunnelState
+
+CSS = """
+Screen {
+    background: #1a1a2e;
+}
+
+DataTable {
+    background: #1a1a2e;
+    color: #cccccc;
+    height: 1fr;
+}
+
+DataTable > .datatable--cursor {
+    background: #0d2a3a;
+    color: #ffffff;
+}
+
+DataTable > .datatable--header {
+    background: #1a1a2e;
+    color: #555555;
+    text-style: none;
+}
+"""
+
+COLUMNS = ("", "HOST", "PORT", "STATUS", "KB/S", "TOTAL")
+
+
+def _fmt_bytes(n: int) -> str:
+    if n < 1024:
+        return f"{n} B"
+    if n < 1024 ** 2:
+        return f"{n / 1024:.0f} KB"
+    if n < 1024 ** 3:
+        return f"{n / 1024 ** 2:.1f} MB"
+    return f"{n / 1024 ** 3:.2f} GB"
+
+
+def _row_for(tunnel: TunnelGroup, selected: bool) -> tuple[str, ...]:
+    arrow = "▶" if selected else " "
+    host = tunnel.display_host
+    port = f":{tunnel.port}"
+    if tunnel.state == TunnelState.UP:
+        status = "● UP"
+        kbps = f"{tunnel._kbps:.0f} KB/s" if tunnel.kbps is not None else "—"
+        total = _fmt_bytes(tunnel._total_bytes) if tunnel.total_bytes is not None else "—"
+    elif tunnel.state == TunnelState.STARTING:
+        status = "● STARTING"
+        kbps = "—"
+        total = "—"
+    else:
+        status = "● DOWN"
+        kbps = "—"
+        total = "—"
+    return (arrow, host, port, status, kbps, total)
 
 
 class ProxyApp(App):
+    CSS = CSS
+
+    BINDINGS = [
+        Binding("r", "restart_all", "Restart all"),
+        Binding("s", "start_downed", "Start downed"),
+        Binding("x", "stop_all", "Stop all"),
+        Binding("q", "quit", "Quit"),
+        Binding("up,k", "move_up", "Up", show=False),
+        Binding("down,j", "move_down", "Down", show=False),
+        Binding("enter", "restart_selected", "Restart selected"),
+    ]
+
     def __init__(self, tunnels: list[TunnelGroup]) -> None:
         super().__init__()
         self.tunnels = tunnels
+        self._selected_idx: int = 0
 
     def compose(self) -> ComposeResult:
-        raise NotImplementedError
+        yield Header(show_clock=False)
+        yield DataTable(show_cursor=False)
+        yield Footer()
+
+    def on_mount(self) -> None:
+        table = self.query_one(DataTable)
+        table.add_columns(*COLUMNS)
+        self._populate_table()
+        self.title = self._summary()
+
+    def _summary(self) -> str:
+        up = sum(1 for t in self.tunnels if t.state == TunnelState.UP)
+        down = len(self.tunnels) - up
+        return f"SSH Proxy Monitor  —  {up} up · {down} down"
+
+    def _populate_table(self) -> None:
+        table = self.query_one(DataTable)
+        table.clear()
+        for i, tunnel in enumerate(self.tunnels):
+            table.add_row(*_row_for(tunnel, selected=(i == self._selected_idx)))
+
+    async def _refresh_all(self) -> None:
+        loop = asyncio.get_event_loop()
+        await asyncio.gather(
+            *[loop.run_in_executor(None, t.refresh) for t in self.tunnels]
+        )
+        self._populate_table()
+        self.title = self._summary()
+
+    def action_restart_all(self) -> None:
+        for t in self.tunnels:
+            t.stop()
+            t.start()
+        self._populate_table()
+
+    def action_start_downed(self) -> None:
+        for t in self.tunnels:
+            if t.state == TunnelState.DOWN:
+                t.start()
+        self._populate_table()
+
+    def action_stop_all(self) -> None:
+        for t in self.tunnels:
+            t.stop()
+        self._populate_table()
+
+    def action_move_up(self) -> None:
+        if self._selected_idx > 0:
+            self._selected_idx -= 1
+            self._populate_table()
+
+    def action_move_down(self) -> None:
+        if self._selected_idx < len(self.tunnels) - 1:
+            self._selected_idx += 1
+            self._populate_table()
+
+    def action_restart_selected(self) -> None:
+        t = self.tunnels[self._selected_idx]
+        t.stop()
+        t.start()
+        self._populate_table()
