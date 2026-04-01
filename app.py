@@ -66,13 +66,15 @@ class ProxyApp(App):
     CSS = CSS
 
     BINDINGS = [
-        Binding("r", "restart_all", "Restart all"),
-        Binding("s", "start_downed", "Start downed"),
-        Binding("x", "stop_all", "Stop all"),
+        Binding("r", "restart_selected", "Restart"),
+        Binding("R", "restart_all", "Restart all"),
+        Binding("s", "start_selected", "Start"),
+        Binding("S", "start_downed", "Start downed"),
+        Binding("x", "stop_selected", "Stop"),
+        Binding("X", "stop_all", "Stop all"),
         Binding("q", "quit", "Quit"),
         Binding("up,k", "move_up", "Up", show=False),
         Binding("down,j", "move_down", "Down", show=False),
-        Binding("enter", "restart_selected", "Restart selected"),
     ]
 
     def __init__(self, tunnels: list[TunnelGroup]) -> None:
@@ -110,9 +112,21 @@ class ProxyApp(App):
         self._populate_table()
         self.title = self._summary()
 
+    def action_restart_selected(self) -> None:
+        t = self.tunnels[self._selected_idx]
+        t.stop()
+        t.start()
+        self._populate_table()
+
     def action_restart_all(self) -> None:
         for t in self.tunnels:
             t.stop()
+            t.start()
+        self._populate_table()
+
+    def action_start_selected(self) -> None:
+        t = self.tunnels[self._selected_idx]
+        if t.state == TunnelState.DOWN:
             t.start()
         self._populate_table()
 
@@ -120,6 +134,11 @@ class ProxyApp(App):
         for t in self.tunnels:
             if t.state == TunnelState.DOWN:
                 t.start()
+        self._populate_table()
+
+    def action_stop_selected(self) -> None:
+        t = self.tunnels[self._selected_idx]
+        t.stop()
         self._populate_table()
 
     def action_stop_all(self) -> None:
@@ -136,9 +155,3 @@ class ProxyApp(App):
         if self._selected_idx < len(self.tunnels) - 1:
             self._selected_idx += 1
             self._populate_table()
-
-    def action_restart_selected(self) -> None:
-        t = self.tunnels[self._selected_idx]
-        t.stop()
-        t.start()
-        self._populate_table()
