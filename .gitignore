@@ -7,3 +7,4 @@ CLAUDE.md
 .claude
 .pytest-cache
 tests/
+docs/
