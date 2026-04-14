@@ -6,10 +6,15 @@ from config import load_config
 from tunnel import TunnelGroup
 from app import ProxyApp
 
+_AUTOSSH_INSTALL = (
+    "brew install autossh" if sys.platform == "darwin"
+    else "sudo apt install autossh  # or: sudo dnf install autossh"
+)
+
 
 def main() -> None:
     if not shutil.which("autossh"):
-        print("Error: autossh not found. Install with: brew install autossh", file=sys.stderr)
+        print(f"Error: autossh not found. Install with: {_AUTOSSH_INSTALL}", file=sys.stderr)
         sys.exit(1)
 
     configs = load_config()

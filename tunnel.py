@@ -1,7 +1,9 @@
 from __future__ import annotations
 import os
+import re
 import signal
 import subprocess
+import sys
 import time
 from enum import Enum
 from pathlib import Path
@@ -9,6 +11,7 @@ from pathlib import Path
 from config import TunnelGroupConfig
 
 PIDDIR = Path.home() / ".ssh" / "proxies"
+_CONNECT_TIMEOUT = 30  # seconds before giving up on a host and rotating
 
 
 class TunnelState(Enum):
@@ -27,6 +30,8 @@ class TunnelGroup:
         self.pid: int | None = None
         self._exhausted: bool = False
         self._hosts_tried: int = 0
+        self._manually_stopped: bool = False
+        self._start_time: float = 0.0
         self._kbps: float = 0.0
         self._total_bytes: int = 0
         self._sampler: BandwidthSampler = BandwidthSampler()
@@ -53,10 +58,26 @@ class TunnelGroup:
         self.current_host_idx = (self.current_host_idx + 1) % len(self.hosts)
 
     def start(self) -> None:
-        PIDDIR.mkdir(parents=True, exist_ok=True)
-        self._sampler.reset()
+        """User-initiated start: reset rotation state and launch."""
         self._exhausted = False
         self._hosts_tried = 0
+        self._manually_stopped = False
+        self._launch()
+
+    def next_host(self) -> None:
+        """Manually rotate to the next host and restart (wraps around indefinitely)."""
+        self._kill_autossh()
+        self._exhausted = False
+        self._hosts_tried = 0
+        self._manually_stopped = False
+        self.rotate_host()
+        self._launch()
+
+    def _launch(self) -> None:
+        """Spawn autossh for the current host. Does not touch rotation counters."""
+        PIDDIR.mkdir(parents=True, exist_ok=True)
+        self._sampler.reset()
+        self._start_time = time.monotonic()
 
         # Clean stale pidfile
         saved_pid = self._get_pid_from_file()
@@ -95,6 +116,11 @@ class TunnelGroup:
         self.state = TunnelState.STARTING
 
     def stop(self) -> None:
+        self._kill_autossh()
+        self._manually_stopped = True
+
+    def _kill_autossh(self) -> None:
+        """Kill the running autossh process and clean up, without touching rotation state."""
         if self.pid is not None:
             try:
                 os.kill(self.pid, signal.SIGTERM)
@@ -129,11 +155,17 @@ class TunnelGroup:
                 pass
 
         if self.state == TunnelState.STARTING and pid_alive:
-            # Still starting up — give it time
-            return
+            if time.monotonic() - self._start_time < _CONNECT_TIMEOUT:
+                # Still starting up — give it time
+                return
+            # Timed out waiting for port — kill and fall through to rotation
+            self._kill_autossh()
 
         # Tunnel has gone down
-        self._kbps = 0.0
+        if self._manually_stopped:
+            self.state = TunnelState.DOWN
+            return
+
         if self._exhausted:
             self.state = TunnelState.DOWN
             return
@@ -145,7 +177,7 @@ class TunnelGroup:
 
         self._hosts_tried += 1
         self.rotate_host()
-        self.start()
+        self._launch()
 
     def _is_port_bound(self) -> bool:
         result = subprocess.run(
@@ -201,6 +233,11 @@ def _nettop_to_bytes(value: str, unit: str) -> int:
     return int(float(value) * _NETTOP_UNITS.get(unit, 1))
 
 
+def _ss_field(text: str, field: str) -> int | None:
+    m = re.search(rf'{field}:(\d+)', text)
+    return int(m.group(1)) if m else None
+
+
 class BandwidthSampler:
     def __init__(self) -> None:
         self._last_bytes: int | None = None
@@ -208,8 +245,8 @@ class BandwidthSampler:
         self._total_bytes: int = 0
 
     def sample(self, ssh_pid: int) -> tuple[float, int]:
-        """Returns (kbps, total_bytes). Returns (0.0, total_bytes) if nettop unavailable."""
-        bytes_now = self._read_nettop(ssh_pid)
+        """Returns (kbps, total_bytes). Returns (0.0, total_bytes) if reader unavailable."""
+        bytes_now = self._read_bytes(ssh_pid)
         if bytes_now is None:
             return (0.0, self._total_bytes)
 
@@ -233,8 +270,13 @@ class BandwidthSampler:
         self._last_time = time.monotonic()
         self._total_bytes = 0
 
+    def _read_bytes(self, pid: int) -> int | None:
+        if sys.platform == "darwin":
+            return self._read_nettop(pid)
+        return self._read_ss(pid)
+
     def _read_nettop(self, pid: int) -> int | None:
-        """Read combined bytes_in + bytes_out for pid via nettop. Returns None on failure."""
+        """macOS: read combined bytes_in + bytes_out for pid via nettop."""
         try:
             result = subprocess.run(
                 ["nettop", "-P", "-l", "1", "-J", "bytes_in,bytes_out", "-n"],
@@ -249,5 +291,32 @@ class BandwidthSampler:
                         return _nettop_to_bytes(parts[1], parts[2]) + \
                                _nettop_to_bytes(parts[3], parts[4])
         except (subprocess.TimeoutExpired, FileNotFoundError, ValueError, IndexError):
+            pass
+        return None
+
+    def _read_ss(self, pid: int) -> int | None:
+        """Linux: read combined bytes_sent + bytes_received for pid via ss.
+
+        ``ss -tinp`` output pairs a connection line (containing the process info)
+        with a tab-indented TCP-info line (containing byte counters).  Both lines
+        are cumulative for the lifetime of the TCP connection, which matches the
+        behaviour of nettop so the existing delta logic in sample() applies
+        unchanged.  Requires kernel ≥ 4.2 for the byte fields; returns None
+        gracefully on older kernels or if ss is absent.
+        """
+        try:
+            result = subprocess.run(
+                ["ss", "-tinp"],
+                capture_output=True, text=True, timeout=3,
+            )
+            lines = result.stdout.splitlines()
+            for i, line in enumerate(lines):
+                if f"pid={pid}," in line or f"pid={pid})" in line:
+                    info = lines[i + 1] if i + 1 < len(lines) else ""
+                    sent = _ss_field(info, "bytes_sent")
+                    received = _ss_field(info, "bytes_received")
+                    if sent is not None and received is not None:
+                        return sent + received
+        except (subprocess.TimeoutExpired, FileNotFoundError, IndexError):
             pass
         return None

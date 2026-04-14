@@ -70,6 +70,7 @@ class ProxyApp(App):
         Binding("R", "restart_all", "Restart all"),
         Binding("s", "start_selected", "Start"),
         Binding("S", "start_downed", "Start downed"),
+        Binding("t", "next_host", "Next host"),
         Binding("x", "stop_selected", "Stop"),
         Binding("X", "stop_all", "Stop all"),
         Binding("q", "quit", "Quit"),
@@ -135,6 +136,12 @@ class ProxyApp(App):
             if t.state == TunnelState.DOWN:
                 t.start()
         self._populate_table()
+
+    def action_next_host(self) -> None:
+        t = self.tunnels[self._selected_idx]
+        if len(t.hosts) > 1:
+            t.next_host()
+            self._populate_table()
 
     def action_stop_selected(self) -> None:
         t = self.tunnels[self._selected_idx]

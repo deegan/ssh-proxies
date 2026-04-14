@@ -24,9 +24,12 @@ SSH Proxy Monitor  —  3 up · 1 down
 
 ## Requirements
 
-- macOS (uses `nettop` for bandwidth; `lsof` for port detection)
+- macOS or Linux (including WSL2)
 - Python 3.11+
-- `autossh`: `brew install autossh`
+- `autossh`
+  - macOS: `brew install autossh`
+  - Linux/WSL: `sudo apt install autossh` (or `dnf`/`pacman`)
+- `lsof` (port detection — pre-installed on macOS; `sudo apt install lsof` on Linux if missing)
 
 ## Installation
 
@@ -64,11 +67,16 @@ Multiple hosts sharing the same `DynamicForward` port form a **redundancy group*
 
 ### 2. Port allowlist (`~/.config/ssh-proxies/config.toml`)
 
-```toml
-ports = [10000, 10001, 10009, 10010]
+Create the ~/.config/ssh-proxies/ directory and copy the config.toml.example and edit it to your preference.
+```bash
+>  mkdir ~/.config/ssh-proxies
+>  cp config.toml.example ~/.config/ssh-proxies/config.toml
 ```
 
 Only ports listed here are managed. Copy `config.toml.example` as a starting point.
+```toml
+ports = [10000, 10001, 10009, 10010]
+```
 
 ## Usage
 
@@ -96,7 +104,9 @@ All tunnels start immediately. The TUI opens showing live status.
 
 Each tunnel group runs a single `autossh` process with `AUTOSSH_PORT=0` (keepalives via `ServerAlive*`) and `ControlMaster=no` to avoid stale mux sockets. PID files and logs are written to `~/.ssh/proxies/<port>.pid` and `~/.ssh/proxies/<port>.log`.
 
-Port liveness is checked with `lsof -ti TCP:<port> -sTCP:LISTEN`. Bandwidth is sampled via `nettop`, targeting the `ssh` child process of `autossh`.
+Port liveness is checked with `lsof -ti TCP:<port> -sTCP:LISTEN`. Bandwidth is sampled by targeting the `ssh` child process of `autossh` — via `nettop` on macOS, and `ss -tinp` on Linux (requires kernel ≥ 4.2; silently shows `—` on older kernels).
+
+Stopping a tunnel with `x` or `X` marks it as manually stopped — the auto-restart logic will not bring it back up until you explicitly press `s` or `r`.
 
 ## Running Tests
 
