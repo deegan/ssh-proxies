@@ -34,7 +34,7 @@ SSH Proxy Monitor  —  3 up · 1 down
 ## Installation
 
 ```bash
-git clone <repo>
+git clone https://github.com/deegan/ssh-proxies.git
 cd ssh-proxies
 python3 -m venv .venv
 .venv/bin/pip install -r requirements.txt
